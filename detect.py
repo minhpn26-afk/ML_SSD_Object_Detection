@@ -3,7 +3,7 @@ from typing import List
 import torch
 from PIL import Image, ImageDraw
 
-from src import SKSSD300
+from src import build_ssd300
 from src.utils import preprocess_image
 
 
@@ -34,6 +34,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Inference SK-SSD300")
     parser.add_argument("--image", type=str, required=True, help="Đường dẫn ảnh đầu vào")
     parser.add_argument("--weights", type=str, default=None, help="File .pth đã huấn luyện")
+    parser.add_argument("--backbone", type=str, choices=["sk_resnet50", "sk_vgg16"], default="sk_resnet50")
     parser.add_argument("--classes", type=str, default="", help="Danh sách tên lớp cách nhau bởi dấu phẩy")
     parser.add_argument("--n-classes", type=int, default=20)
     parser.add_argument("--conf", type=float, default=0.35)
@@ -44,7 +45,7 @@ def main() -> None:
     n_classes = len(class_names) if class_names else args.n_classes
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = SKSSD300(n_classes=n_classes).to(device)
+    model = build_ssd300(n_classes=n_classes, backbone=args.backbone, pretrained=False).to(device)
     if args.weights:
         model.load_state_dict(torch.load(args.weights, map_location=device))
 

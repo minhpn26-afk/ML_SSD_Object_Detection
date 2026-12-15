@@ -3,12 +3,11 @@ from typing import Dict, List, Tuple
 import torch
 from torch.utils.data import DataLoader
 
-from src import SKSSD300, VOCDetectionDataset, YOLODetectionDataset, ssd_collate_fn
+from src import VOCDetectionDataset, YOLODetectionDataset, build_ssd300, ssd_collate_fn
 from src.utils import compute_iou
 
 
 def compute_ap(recalls: torch.Tensor, precisions: torch.Tensor) -> float:
-    """Tính Average Precision (AP) theo chuẩn all-point interpolation."""
     mrec = torch.cat([torch.tensor([0.0]), recalls, torch.tensor([1.0])])
     mpre = torch.cat([torch.tensor([0.0]), precisions, torch.tensor([0.0])])
     for i in range(mpre.numel() - 2, -1, -1):
@@ -19,14 +18,13 @@ def compute_ap(recalls: torch.Tensor, precisions: torch.Tensor) -> float:
 
 @torch.no_grad()
 def evaluate_map(
-    model: SKSSD300,
+    model: torch.nn.Module,
     dataloader: DataLoader,
     n_classes: int,
     device: torch.device,
     iou_threshold: float = 0.5,
     conf_threshold: float = 0.05,
 ) -> Tuple[float, Dict[int, float]]:
-    """Đánh giá mAP@0.5 trên tập validation/test."""
     model.eval()
     all_preds: Dict[int, List[Tuple[int, float, torch.Tensor]]] = {c: [] for c in range(1, n_classes + 1)}
     all_gts: Dict[int, Dict[int, Tuple[torch.Tensor, torch.Tensor]]] = {c: {} for c in range(1, n_classes + 1)}
@@ -94,6 +92,7 @@ def main() -> None:
     parser.add_argument("--data-dir", type=str, required=True, help="Thư mục tập val/test")
     parser.add_argument("--weights", type=str, required=True, help="Đường dẫn file .pth")
     parser.add_argument("--format", type=str, choices=["voc", "yolo"], default="yolo")
+    parser.add_argument("--backbone", type=str, choices=["sk_resnet50", "sk_vgg16"], default="sk_resnet50")
     parser.add_argument("--classes", type=str, default="", help="Danh sách tên lớp cách nhau bởi dấu phẩy")
     parser.add_argument("--n-classes", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -111,7 +110,7 @@ def main() -> None:
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=0, collate_fn=ssd_collate_fn)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = SKSSD300(n_classes=n_classes).to(device)
+    model = build_ssd300(n_classes=n_classes, backbone=args.backbone, pretrained=False).to(device)
     model.load_state_dict(torch.load(args.weights, map_location=device))
 
     mean_ap, aps = evaluate_map(model, loader, n_classes=n_classes, device=device, iou_threshold=args.iou)

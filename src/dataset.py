@@ -1,7 +1,7 @@
 import random
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import List, Tuple
 
 import torch
 from PIL import Image, ImageEnhance
@@ -9,7 +9,8 @@ from torch.utils.data import Dataset
 
 
 def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
-    arr = torch.ByteTensor(torch.ByteStorage.from_buffer(img.tobytes())).view(img.height, img.width, 3)
+    raw = bytearray(img.tobytes())
+    arr = torch.frombuffer(raw, dtype=torch.uint8).view(img.height, img.width, 3)
     tensor = arr.permute(2, 0, 1).float() / 255.0
     mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
     std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
@@ -131,7 +132,7 @@ class YOLODetectionDataset(Dataset):
                 parts = line.strip().split()
                 if len(parts) < 5:
                     continue
-                cls_id = int(float(parts[0])) + 1  # +1 vì lớp 0 là background
+                cls_id = int(float(parts[0])) + 1
                 cx, cy, bw, bh = map(float, parts[1:5])
                 xmin, ymin = cx - 0.5 * bw, cy - 0.5 * bh
                 xmax, ymax = cx + 0.5 * bw, cy + 0.5 * bh

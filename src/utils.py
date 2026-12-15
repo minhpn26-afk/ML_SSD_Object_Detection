@@ -77,7 +77,8 @@ def nms_boxes(boxes: torch.Tensor, scores: torch.Tensor, iou_threshold: float = 
 
 def preprocess_image(image_path: str, size: Tuple[int, int] = (300, 300)) -> torch.Tensor:
     img = Image.open(image_path).convert("RGB").resize(size)
-    arr = torch.ByteTensor(torch.ByteStorage.from_buffer(img.tobytes())).view(size[1], size[0], 3)
+    raw = bytearray(img.tobytes())
+    arr = torch.frombuffer(raw, dtype=torch.uint8).view(size[1], size[0], 3)
     tensor = arr.permute(2, 0, 1).float() / 255.0
     mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
     std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)

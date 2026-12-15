@@ -1,6 +1,6 @@
 # ML_SSD_Object Detection
 
-Dự án xây dựng mô hình AI nhận diện vật thể kết hợp kiến trúc **SSD300 (Single Shot MultiBox Detector)** và cơ chế **Selective Kernel Networks (`arXiv:1903.06586`)** trên nền tảng PyTorch.
+Dự án xây dựng mô hình AI nhận diện vật thể kết hợp kiến trúc **SSD300 (Single Shot MultiBox Detector)** và cơ chế **Selective Kernel Networks (`arXiv:1903.06586`)** trên nền tảng PyTorch, sử dụng mặc định backbone **ResNet-50 Pretrained ImageNet + SKConv** (`sk_resnet50`) cùng hỗ trợ Mixed Precision (FP16) cho dữ liệu lớn.
 
 ## Cấu trúc thư mục
 
@@ -10,35 +10,29 @@ ML_SSD_Object_Detection/
 ├── requirements.txt         # Danh sách thư viện cần thiết
 ├── .gitignore               # Loại trừ weights, dataset, cache khi push Git
 ├── prepare_sample_data.py   # Tự động tải & chia bộ dữ liệu mẫu COCO128 (~7MB)
-├── train.py                 # Script huấn luyện dữ liệu thật & kiểm thử (--demo)
+├── train.py                 # Script huấn luyện (AMP FP16, validation mAP, AdamW)
 ├── eval.py                  # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
 ├── detect.py                # Script suy luận & vẽ bounding box lên ảnh
 └── src/
     ├── __init__.py
     ├── dataset.py           # Dataset loader chuẩn Pascal VOC & YOLO + Augmentation
     ├── sk_conv.py           # Khối Selective Kernel (Split -> Fuse -> Select)
-    ├── ssd300.py            # Kiến trúc SK-SSD300, L2Normalization, 8.732 priors
+    ├── ssd300.py            # SKResNet50SSD300 (Pretrained) & SKVGG16SSD300
     ├── loss.py              # SSDLoss (Smooth L1 + Cross-Entropy & Hard Negative Mining)
     └── utils.py             # Xử lý bounding box, mã hóa/giải mã, IoU và NMS
 ```
 
-## Cài đặt & Chạy thử
+## Cài đặt & Huấn luyện
 
 ```bash
 pip install -r requirements.txt
 python train.py --demo
 ```
 
-Tải nhanh bộ dữ liệu mẫu **COCO128** (128 ảnh thật, 80 lớp COCO) nếu chưa có sẵn dữ liệu:
+Huấn luyện với dữ liệu thật (tự động tải trọng số Pretrained ImageNet cho `sk_resnet50`, dùng AMP FP16 trên GPU và đo `val mAP@0.5` mỗi 5 epochs):
 
 ```bash
-python prepare_sample_data.py
-```
-
-Huấn luyện với dữ liệu thật (chuẩn **YOLO** `images/ + labels/` hoặc **Pascal VOC** `JPEGImages/ + Annotations/`):
-
-```bash
-python train.py --data-dir ./data/train --format yolo --n-classes 80 --epochs 30 --batch-size 8
+python train.py --data-dir ./data/train --val-dir ./data/val --format yolo --n-classes 80 --epochs 50 --batch-size 8
 ```
 
 Đánh giá chỉ số **mAP@0.5** trên tập validation/test:
@@ -50,10 +44,16 @@ python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format yol
 Chạy nhận diện và xuất ảnh có vẽ bounding box:
 
 ```bash
-python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 --output result.jpg
+python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 --conf 0.30 --output result.jpg
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.4.0]` - 2026-12-16
+- **Added**: Thêm kiến trúc **`SKResNet50SSD300`** trong `src/ssd300.py` sử dụng backbone **ResNet-50 Pretrained ImageNet** (`ResNet50_Weights.DEFAULT`) kết hợp `SKResidualBlock` (Split–Fuse–Select) và `L2Normalization`, giúp hội tụ nhanh và đạt `mAP` cao trên tập dữ liệu lớn.
+- **Updated**: Nâng cấp `train.py` dùng `AdamW`, **Mixed Precision (`AMP FP16`)** tự động trên GPU CUDA (giảm VRAM, tăng tốc train trên GTX 1060 6GB), và tùy chọn `--val-dir` để đánh giá `mAP@0.5` định kỳ và lưu `best.pth` theo `mAP` cao nhất.
+- **Updated**: Cập nhật `eval.py` và `detect.py` hỗ trợ chọn `--backbone sk_resnet50 | sk_vgg16`.
+- **Fixed**: Sửa cảnh báo `TypedStorage is deprecated` trong `src/dataset.py` và `src/utils.py` bằng `torch.frombuffer`.
 
 ### `[v0.3.1]` - 2026-12-15
 - **Added**: Thêm `prepare_sample_data.py` tự động tải bộ dữ liệu mẫu **COCO128** (~7MB) và chia sẵn thành `data/train` và `data/val` theo chuẩn YOLO.
