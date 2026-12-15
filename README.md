@@ -6,19 +6,20 @@ Dự án xây dựng mô hình AI nhận diện vật thể kết hợp kiến t
 
 ```text
 ML_SSD_Object_Detection/
-├── README.md              # Tài liệu hướng dẫn & nhật ký thay đổi (Changelog)
-├── requirements.txt       # Danh sách thư viện cần thiết
-├── .gitignore             # Loại trừ weights, dataset, cache khi push Git
-├── train.py               # Script huấn luyện dữ liệu thật & kiểm thử (--demo)
-├── eval.py                # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
-├── detect.py              # Script suy luận & vẽ bounding box lên ảnh
+├── README.md                # Tài liệu hướng dẫn & nhật ký thay đổi (Changelog)
+├── requirements.txt         # Danh sách thư viện cần thiết
+├── .gitignore               # Loại trừ weights, dataset, cache khi push Git
+├── prepare_sample_data.py   # Tự động tải & chia bộ dữ liệu mẫu COCO128 (~7MB)
+├── train.py                 # Script huấn luyện dữ liệu thật & kiểm thử (--demo)
+├── eval.py                  # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
+├── detect.py                # Script suy luận & vẽ bounding box lên ảnh
 └── src/
     ├── __init__.py
-    ├── dataset.py         # Dataset loader chuẩn Pascal VOC & YOLO + Augmentation
-    ├── sk_conv.py         # Khối Selective Kernel (Split -> Fuse -> Select)
-    ├── ssd300.py          # Kiến trúc SK-SSD300, L2Normalization, 8.732 priors
-    ├── loss.py            # SSDLoss (Smooth L1 + Cross-Entropy & Hard Negative Mining)
-    └── utils.py           # Xử lý bounding box, mã hóa/giải mã, IoU và NMS
+    ├── dataset.py           # Dataset loader chuẩn Pascal VOC & YOLO + Augmentation
+    ├── sk_conv.py           # Khối Selective Kernel (Split -> Fuse -> Select)
+    ├── ssd300.py            # Kiến trúc SK-SSD300, L2Normalization, 8.732 priors
+    ├── loss.py              # SSDLoss (Smooth L1 + Cross-Entropy & Hard Negative Mining)
+    └── utils.py             # Xử lý bounding box, mã hóa/giải mã, IoU và NMS
 ```
 
 ## Cài đặt & Chạy thử
@@ -28,25 +29,34 @@ pip install -r requirements.txt
 python train.py --demo
 ```
 
+Tải nhanh bộ dữ liệu mẫu **COCO128** (128 ảnh thật, 80 lớp COCO) nếu chưa có sẵn dữ liệu:
+
+```bash
+python prepare_sample_data.py
+```
+
 Huấn luyện với dữ liệu thật (chuẩn **YOLO** `images/ + labels/` hoặc **Pascal VOC** `JPEGImages/ + Annotations/`):
 
 ```bash
-python train.py --data-dir ./data/train --format yolo --classes person,car,dog --epochs 30 --batch-size 8
+python train.py --data-dir ./data/train --format yolo --n-classes 80 --epochs 30 --batch-size 8
 ```
 
 Đánh giá chỉ số **mAP@0.5** trên tập validation/test:
 
 ```bash
-python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format yolo --classes person,car,dog
+python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format yolo --n-classes 80
 ```
 
 Chạy nhận diện và xuất ảnh có vẽ bounding box:
 
 ```bash
-python detect.py --image test.jpg --weights checkpoints/best.pth --classes person,car,dog --output result.jpg
+python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 --output result.jpg
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.3.1]` - 2026-12-15
+- **Added**: Thêm `prepare_sample_data.py` tự động tải bộ dữ liệu mẫu **COCO128** (~7MB) và chia sẵn thành `data/train` và `data/val` theo chuẩn YOLO.
 
 ### `[v0.3.0]` - 2026-12-15
 - **Added**: Thêm `eval.py` để tính **mAP@0.5** (Average Precision từng lớp và trung bình toàn bộ lớp theo chuẩn all-point interpolation) trên tập validation/test.
