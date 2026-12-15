@@ -10,6 +10,7 @@ ML_SSD_Object_Detection/
 ├── requirements.txt       # Danh sách thư viện cần thiết
 ├── .gitignore             # Loại trừ weights, dataset, cache khi push Git
 ├── train.py               # Script huấn luyện dữ liệu thật & kiểm thử (--demo)
+├── eval.py                # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
 ├── detect.py              # Script suy luận & vẽ bounding box lên ảnh
 └── src/
     ├── __init__.py
@@ -30,7 +31,13 @@ python train.py --demo
 Huấn luyện với dữ liệu thật (chuẩn **YOLO** `images/ + labels/` hoặc **Pascal VOC** `JPEGImages/ + Annotations/`):
 
 ```bash
-python train.py --data-dir ./data --format yolo --classes person,car,dog --epochs 30 --batch-size 8
+python train.py --data-dir ./data/train --format yolo --classes person,car,dog --epochs 30 --batch-size 8
+```
+
+Đánh giá chỉ số **mAP@0.5** trên tập validation/test:
+
+```bash
+python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format yolo --classes person,car,dog
 ```
 
 Chạy nhận diện và xuất ảnh có vẽ bounding box:
@@ -40,6 +47,9 @@ python detect.py --image test.jpg --weights checkpoints/best.pth --classes perso
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.3.0]` - 2026-12-15
+- **Added**: Thêm `eval.py` để tính **mAP@0.5** (Average Precision từng lớp và trung bình toàn bộ lớp theo chuẩn all-point interpolation) trên tập validation/test.
 
 ### `[v0.2.0]` - 2026-12-15
 - **Added**: Thêm `src/dataset.py` hỗ trợ nạp dữ liệu thật theo 2 chuẩn phổ biến **Pascal VOC XML** (`VOCDetectionDataset`) và **YOLO txt** (`YOLODetectionDataset`), kèm tăng cường dữ liệu đồng bộ bounding box (lật ngang, chỉnh sáng/tương phản).
