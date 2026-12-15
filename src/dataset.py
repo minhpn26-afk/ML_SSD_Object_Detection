@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import List, Tuple
 
 import torch
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageFile
 from torch.utils.data import Dataset
 
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
     raw = bytearray(img.tobytes())
