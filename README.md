@@ -2,20 +2,49 @@
 
 Dự án xây dựng mô hình AI nhận diện vật thể kết hợp kiến trúc **SSD300 (Single Shot MultiBox Detector)** và cơ chế **Selective Kernel Networks (`arXiv:1903.06586`)** trên nền tảng PyTorch.
 
+## Cấu trúc thư mục
+
+```text
+ML_SSD_Object_Detection/
+├── README.md              # Tài liệu hướng dẫn & nhật ký thay đổi (Changelog)
+├── requirements.txt       # Danh sách thư viện cần thiết
+├── .gitignore             # Loại trừ weights, dataset, cache khi push Git
+├── train.py               # Script huấn luyện dữ liệu thật & kiểm thử (--demo)
+├── detect.py              # Script suy luận & vẽ bounding box lên ảnh
+└── src/
+    ├── __init__.py
+    ├── dataset.py         # Dataset loader chuẩn Pascal VOC & YOLO + Augmentation
+    ├── sk_conv.py         # Khối Selective Kernel (Split -> Fuse -> Select)
+    ├── ssd300.py          # Kiến trúc SK-SSD300, L2Normalization, 8.732 priors
+    ├── loss.py            # SSDLoss (Smooth L1 + Cross-Entropy & Hard Negative Mining)
+    └── utils.py           # Xử lý bounding box, mã hóa/giải mã, IoU và NMS
+```
+
 ## Cài đặt & Chạy thử
 
 ```bash
 pip install -r requirements.txt
-python3 train.py --demo
+python train.py --demo
 ```
 
-Chạy nhận diện trên một ảnh cụ thể:
+Huấn luyện với dữ liệu thật (chuẩn **YOLO** `images/ + labels/` hoặc **Pascal VOC** `JPEGImages/ + Annotations/`):
 
 ```bash
-python3 detect.py --image path/to/image.jpg --weights checkpoints/best.pth --n-classes 20
+python train.py --data-dir ./data --format yolo --classes person,car,dog --epochs 30 --batch-size 8
+```
+
+Chạy nhận diện và xuất ảnh có vẽ bounding box:
+
+```bash
+python detect.py --image test.jpg --weights checkpoints/best.pth --classes person,car,dog --output result.jpg
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.2.0]` - 2026-12-15
+- **Added**: Thêm `src/dataset.py` hỗ trợ nạp dữ liệu thật theo 2 chuẩn phổ biến **Pascal VOC XML** (`VOCDetectionDataset`) và **YOLO txt** (`YOLODetectionDataset`), kèm tăng cường dữ liệu đồng bộ bounding box (lật ngang, chỉnh sáng/tương phản).
+- **Updated**: Nâng cấp `train.py` hỗ trợ huấn luyện nhiều epoch với `DataLoader`, `CosineAnnealingLR` và tự động lưu `checkpoints/best.pth` và `checkpoints/last.pth`.
+- **Updated**: Bổ sung tùy chọn `--output` và `--classes` trong `detect.py` để vẽ trực tiếp bounding box, tên lớp và độ tin cậy lên ảnh.
 
 ### `[v0.1.1]` - 2026-12-15
 - **Changed**: Đổi tên dự án và thư mục gốc repository thành **ML_SSD_Object Detection** (`ML_SSD_Object_Detection/`).
