@@ -23,6 +23,7 @@ datasets/
 *.jpeg
 *.png
 *.xml
+*.tar
 
 # IDE & OS
 .vscode/

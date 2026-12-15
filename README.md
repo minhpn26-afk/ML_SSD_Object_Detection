@@ -10,6 +10,7 @@ ML_SSD_Object_Detection/
 ├── requirements.txt         # Danh sách thư viện cần thiết
 ├── .gitignore               # Loại trừ weights, dataset, cache khi push Git
 ├── prepare_sample_data.py   # Tự động tải & chia bộ dữ liệu mẫu COCO128 (~7MB)
+├── prepare_voc_animals.py   # Tải Pascal VOC 2007 & lọc 6 loài động vật (~1.300+ ảnh)
 ├── train.py                 # Script huấn luyện (AMP FP16, validation mAP, AdamW)
 ├── eval.py                  # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
 ├── detect.py                # Script suy luận & vẽ bounding box lên ảnh
@@ -48,6 +49,13 @@ python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.5.0]` - 2026-12-16
+- **Added**: Thêm `prepare_voc_animals.py` tự động tải **Pascal VOC 2007** (~439 MB), lọc 6 loài động vật (`bird, cat, cow, dog, horse, sheep` — hơn 1.300+ ảnh) và chia sẵn vào `data/train` và `data/val` theo chuẩn VOC XML.
+- **Updated**: Bổ sung `*.tar` vào `.gitignore` để tránh đẩy nhầm tệp nén dữ liệu lên GitHub.
+
+### `[v0.4.1]` - 2026-12-16
+- **Updated**: Nâng cấp `prepare_sample_data.py` hỗ trợ tùy chọn `--keep-ids` (ví dụ `--keep-ids 0,2` để lọc riêng lớp `person,car` và loại bỏ ảnh không liên quan), giúp mô hình tập trung ít lớp và đạt `mAP` cao hơn hẳn.
 
 ### `[v0.4.0]` - 2026-12-16
 - **Added**: Thêm kiến trúc **`SKResNet50SSD300`** trong `src/ssd300.py` sử dụng backbone **ResNet-50 Pretrained ImageNet** (`ResNet50_Weights.DEFAULT`) kết hợp `SKResidualBlock` (Split–Fuse–Select) và `L2Normalization`, giúp hội tụ nhanh và đạt `mAP` cao trên tập dữ liệu lớn.
