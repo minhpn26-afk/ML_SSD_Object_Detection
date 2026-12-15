@@ -9,6 +9,7 @@ from torch.utils.data import Dataset
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
+
 def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
     raw = bytearray(img.tobytes())
     arr = torch.frombuffer(raw, dtype=torch.uint8).view(img.height, img.width, 3)
@@ -18,6 +19,28 @@ def _pil_to_tensor(img: Image.Image) -> torch.Tensor:
     return (tensor - mean) / std
 
 
+def _random_zoom_out(
+    img: Image.Image,
+    boxes: torch.Tensor,
+    max_scale: float = 1.8,
+) -> Tuple[Image.Image, torch.Tensor]:
+    w, h = img.size
+    scale = random.uniform(1.1, max_scale)
+    new_w, new_h = int(w * scale), int(h * scale)
+    left = random.randint(0, new_w - w)
+    top = random.randint(0, new_h - h)
+
+    canvas = Image.new("RGB", (new_w, new_h), (123, 117, 104))
+    canvas.paste(img, (left, top))
+
+    abs_boxes = boxes.clone()
+    abs_boxes[:, [0, 2]] = abs_boxes[:, [0, 2]] * w + left
+    abs_boxes[:, [1, 3]] = abs_boxes[:, [1, 3]] * h + top
+    abs_boxes[:, [0, 2]] /= new_w
+    abs_boxes[:, [1, 3]] /= new_h
+    return canvas, abs_boxes
+
+
 def _augment_sample(
     img: Image.Image,
     boxes: torch.Tensor,
@@ -25,6 +48,9 @@ def _augment_sample(
     train: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     if train:
+        if random.random() < 0.4 and boxes.numel() > 0:
+            img, boxes = _random_zoom_out(img, boxes)
+
         if random.random() < 0.5 and boxes.numel() > 0:
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
             old_xmin = boxes[:, 0].clone()
@@ -36,6 +62,8 @@ def _augment_sample(
             img = ImageEnhance.Brightness(img).enhance(random.uniform(0.8, 1.2))
         if random.random() < 0.5:
             img = ImageEnhance.Contrast(img).enhance(random.uniform(0.8, 1.2))
+        if random.random() < 0.5:
+            img = ImageEnhance.Color(img).enhance(random.uniform(0.8, 1.2))
 
     img = img.resize(size)
     return _pil_to_tensor(img), boxes.clamp(0.0, 1.0)

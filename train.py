@@ -1,11 +1,53 @@
 import argparse
+import csv
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 import torch
 from torch.utils.data import DataLoader
 
 from src import SSDLoss, VOCDetectionDataset, YOLODetectionDataset, build_ssd300, ssd_collate_fn
 from eval import evaluate_map
+
+
+def save_training_curves(history: List[Dict[str, Optional[float]]], out_path: Path) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+
+    epochs = [int(h["epoch"]) for h in history]
+    losses = [float(h["train_loss"]) for h in history]
+    val_epochs = [int(h["epoch"]) for h in history if h["val_map_05"] is not None]
+    val_maps = [float(h["val_map_05"]) * 100.0 for h in history if h["val_map_05"] is not None]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    axes[0].plot(epochs, losses, marker="o", markersize=3, linewidth=1.8, color="#2563eb")
+    axes[0].set_title("Training Loss")
+    axes[0].set_xlabel("Epoch")
+    axes[0].set_ylabel("Loss")
+    axes[0].grid(True, linestyle="--", alpha=0.4)
+
+    if val_maps:
+        axes[1].plot(val_epochs, val_maps, marker="s", markersize=4, linewidth=1.8, color="#16a34a")
+    axes[1].set_title("Validation mAP@0.5 (%)")
+    axes[1].set_xlabel("Epoch")
+    axes[1].set_ylabel("mAP@0.5 (%)")
+    axes[1].grid(True, linestyle="--", alpha=0.4)
+
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=150)
+    plt.close(fig)
+
+
+def write_history_csv(history: List[Dict[str, Optional[float]]], csv_path: Path) -> None:
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["epoch", "train_loss", "lr", "val_map_05"])
+        for row in history:
+            val_str = f"{row['val_map_05'] * 100:.2f}%" if row["val_map_05"] is not None else ""
+            writer.writerow([int(row["epoch"]), f"{row['train_loss']:.4f}", f"{row['lr']:.6f}", val_str])
 
 
 def train_one_epoch(
@@ -94,30 +136,61 @@ def train_real(args: argparse.Namespace) -> None:
         else None
     )
 
-    model = build_ssd300(n_classes=n_classes, backbone=args.backbone, pretrained=not args.no_pretrained).to(device)
+    model = build_ssd300(
+        n_classes=n_classes,
+        backbone=args.backbone,
+        pretrained=(not args.no_pretrained) and (args.resume is None),
+    ).to(device)
     criterion = SSDLoss(model.priors).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(args.epochs, 1))
     scaler = torch.amp.GradScaler("cuda") if (device.type == "cuda" and not args.no_amp) else None
 
+    start_epoch = 1
+    best_score = -1.0 if val_loader is not None else float("inf")
+    history: List[Dict[str, Optional[float]]] = []
+
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=device)
+        if isinstance(ckpt, dict) and "model" in ckpt:
+            model.load_state_dict(ckpt["model"])
+            if not args.reset_lr:
+                if "optimizer" in ckpt:
+                    optimizer.load_state_dict(ckpt["optimizer"])
+                if "scheduler" in ckpt:
+                    scheduler.load_state_dict(ckpt["scheduler"])
+                if scaler is not None and ckpt.get("scaler") is not None:
+                    scaler.load_state_dict(ckpt["scaler"])
+                start_epoch = int(ckpt.get("epoch", 0)) + 1
+                best_score = float(ckpt.get("best_score", best_score))
+                history = list(ckpt.get("history", []))
+            print(f"[RESUME] Nạp checkpoint đầy đủ từ {args.resume} (bắt đầu epoch {start_epoch})")
+        else:
+            model.load_state_dict(ckpt)
+            print(f"[RESUME] Nạp trọng số mô hình từ {args.resume} (fine-tune với lr={args.lr})")
+
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
-    best_score = -1.0 if val_loader is not None else float("inf")
+    report_dir = Path(args.report_dir)
+    report_dir.mkdir(parents=True, exist_ok=True)
 
     print(
         f"[INFO] Device: {device} | Backbone: {args.backbone} | Pretrained: {not args.no_pretrained} "
         f"| AMP: {scaler is not None} | Samples: {len(train_ds)} | Classes: {n_classes}"
     )
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         loss_val = train_one_epoch(model, criterion, optimizer, loader, device, scaler=scaler)
         scheduler.step()
-        msg = f"[EPOCH {epoch:03d}/{args.epochs:03d}] loss = {loss_val:.4f} | lr = {scheduler.get_last_lr()[0]:.6f}"
+        current_lr = float(scheduler.get_last_lr()[0])
+        msg = f"[EPOCH {epoch:03d}/{args.epochs:03d}] loss = {loss_val:.4f} | lr = {current_lr:.6f}"
 
         torch.save(model.state_dict(), save_dir / "last.pth")
 
+        val_map_val: Optional[float] = None
         if val_loader is not None and (epoch % args.eval_every == 0 or epoch == args.epochs):
             mean_ap, _ = evaluate_map(model, val_loader, n_classes=n_classes, device=device)
+            val_map_val = float(mean_ap)
             msg += f" | val mAP@0.5 = {mean_ap * 100:.2f}%"
             if mean_ap > best_score:
                 best_score = mean_ap
@@ -126,9 +199,28 @@ def train_real(args: argparse.Namespace) -> None:
             best_score = loss_val
             torch.save(model.state_dict(), save_dir / "best.pth")
 
+        history.append({"epoch": float(epoch), "train_loss": float(loss_val), "lr": current_lr, "val_map_05": val_map_val})
+        write_history_csv(history, report_dir / "history.csv")
+
+        torch.save(
+            {
+                "epoch": epoch,
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "scaler": scaler.state_dict() if scaler is not None else None,
+                "best_score": best_score,
+                "history": history,
+            },
+            save_dir / "resume_state.pth",
+        )
+
+        if val_map_val is not None or epoch == args.epochs:
+            save_training_curves(history, report_dir / "training_curves.png")
+
         print(msg)
 
-    print(f"[DONE] Đã lưu weights tốt nhất tại {save_dir / 'best.pth'}")
+    print(f"[DONE] Đã lưu weights tốt nhất tại {save_dir / 'best.pth'} và báo cáo tại {report_dir}/")
 
 
 if __name__ == "__main__":
@@ -140,6 +232,8 @@ if __name__ == "__main__":
     parser.add_argument("--backbone", type=str, choices=["sk_resnet50", "sk_vgg16"], default="sk_resnet50")
     parser.add_argument("--no-pretrained", action="store_true", help="Tắt trọng số pretrained ImageNet")
     parser.add_argument("--no-amp", action="store_true", help="Tắt Mixed Precision (FP16)")
+    parser.add_argument("--resume", type=str, default=None, help="Đường dẫn .pth để nạp lại và train tiếp")
+    parser.add_argument("--reset-lr", action="store_true", help="Đặt lại epoch/lr mới khi nạp resume_state.pth")
     parser.add_argument("--classes", type=str, default="", help="Danh sách tên lớp cách nhau bởi dấu phẩy")
     parser.add_argument("--n-classes", type=int, default=20)
     parser.add_argument("--epochs", type=int, default=50)
@@ -148,6 +242,7 @@ if __name__ == "__main__":
     parser.add_argument("--eval-every", type=int, default=5)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--save-dir", type=str, default="checkpoints")
+    parser.add_argument("--report-dir", type=str, default="reports")
     args = parser.parse_args()
 
     if args.demo or not args.data_dir:

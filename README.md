@@ -10,8 +10,8 @@ ML_SSD_Object_Detection/
 ├── requirements.txt         # Danh sách thư viện cần thiết
 ├── .gitignore               # Loại trừ weights, dataset, cache khi push Git
 ├── prepare_sample_data.py   # Tự động tải & chia bộ dữ liệu mẫu COCO128 (~7MB)
-├── prepare_voc_animals.py   # Tải Pascal VOC 2007 & lọc 6 loài động vật (~1.300+ ảnh)
-├── train.py                 # Script huấn luyện (AMP FP16, validation mAP, AdamW)
+├── prepare_voc_animals.py   # Tải Pascal VOC 2007 (+ tùy chọn 2012) & lọc 6 loài động vật
+├── train.py                 # Script huấn luyện (AMP FP16, resume, xuất CSV & biểu đồ báo cáo)
 ├── eval.py                  # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
 ├── detect.py                # Script suy luận & vẽ bounding box lên ảnh
 └── src/
@@ -30,25 +30,46 @@ pip install -r requirements.txt
 python train.py --demo
 ```
 
-Huấn luyện với dữ liệu thật (tự động tải trọng số Pretrained ImageNet cho `sk_resnet50`, dùng AMP FP16 trên GPU và đo `val mAP@0.5` mỗi 5 epochs):
+Chuẩn bị dữ liệu 6 loài động vật (thêm `--include-voc2012` nếu muốn gộp cả VOC 2007 + 2012):
 
 ```bash
-python train.py --data-dir ./data/train --val-dir ./data/val --format yolo --n-classes 80 --epochs 50 --batch-size 8
+python prepare_voc_animals.py --include-voc2012
+```
+
+Huấn luyện với dữ liệu thật (tự động tải trọng số Pretrained ImageNet cho `sk_resnet50`, dùng AMP FP16 trên GPU, chấm `val mAP@0.5` mỗi 5 epochs và tự xuất `reports/history.csv` + `reports/training_curves.png`):
+
+```bash
+python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --epochs 60 --batch-size 16
+```
+
+Huấn luyện tiếp từ checkpoint có sẵn (khi đổi máy hoặc fine-tune thêm):
+
+```bash
+python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --resume checkpoints/best.pth --epochs 40 --lr 1e-4 --batch-size 16
 ```
 
 Đánh giá chỉ số **mAP@0.5** trên tập validation/test:
 
 ```bash
-python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format yolo --n-classes 80
+python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format voc --classes bird,cat,cow,dog,horse,sheep
 ```
 
 Chạy nhận diện và xuất ảnh có vẽ bounding box:
 
 ```bash
-python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 --conf 0.30 --output result.jpg
+python detect.py --image test.jpg --weights checkpoints/best.pth --classes bird,cat,cow,dog,horse,sheep --conf 0.30 --output result.jpg
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.6.0]` - 2026-12-16
+- **Added**: Hỗ trợ `--resume` (nạp cả `best.pth` thuần lẫn `resume_state.pth` đầy đủ `optimizer/scheduler/epoch`) và `--reset-lr` trong `train.py` để tiếp tục huấn luyện trên bất kỳ máy nào.
+- **Added**: Tự động lưu minh chứng báo cáo tại `reports/history.csv` và vẽ biểu đồ `reports/training_curves.png` (Loss & Val mAP@0.5) trong `train.py`; thêm `matplotlib>=3.7.0` vào `requirements.txt`.
+- **Added**: Thêm tùy chọn `--include-voc2012` trong `prepare_voc_animals.py` để tải và gộp thêm **Pascal VOC 2012** (~1.9 GB), nâng tập dữ liệu lên ~3.500–4.000+ ảnh động vật.
+- **Updated**: Bổ sung **Random Zoom-Out** và tinh chỉnh độ bão hòa màu (`Color`) trong `src/dataset.py` giúp SSD300 nhận diện vật thể nhỏ tốt hơn và giảm overfitting.
+
+### `[v0.5.1]` - 2026-12-16
+- **Fixed**: Bật `ImageFile.LOAD_TRUNCATED_IMAGES = True` trong `src/dataset.py` để tránh lỗi `OSError: image file is truncated` khi gặp ảnh JPEG bị thiếu vài byte cuối trong quá trình huấn luyện và đánh giá.
 
 ### `[v0.5.0]` - 2026-12-16
 - **Added**: Thêm `prepare_voc_animals.py` tự động tải **Pascal VOC 2007** (~439 MB), lọc 6 loài động vật (`bird, cat, cow, dog, horse, sheep` — hơn 1.300+ ảnh) và chia sẵn vào `data/train` và `data/val` theo chuẩn VOC XML.
@@ -81,5 +102,5 @@ python detect.py --image test.jpg --weights checkpoints/best.pth --n-classes 80 
 - **Added**: Khởi tạo cấu trúc repository chuẩn Git cho mô hình `SK-SSD300`.
 - **Added**: Cài đặt `SKConv` và `SKResidualBlock` theo cơ chế Split–Fuse–Select (nhánh `3×3` và `3×3 dilation=2` tương đương `5×5`) tại `src/sk_conv.py`.
 - **Added**: Xây dựng kiến trúc `SKSSD300` với 6 feature maps (`38×38`, `19×19`, `10×10`, `5×5`, `3×3`, `1×1`) sinh `8.732` default boxes và `L2Normalization` tại `src/ssd300.py`.
-- **Added**: Cài đặt `SSDLoss` (Smooth L1 + Hard Negative Mining tỷ lệ `3:1`) tại `src/loss.py` và bộ tiện ích `IoU`, `NMS` tại `src/utils.py`.
+- **Added**: Cài đặt `SSDLoss` (Smooth L1 + Cross-Entropy & Hard Negative Mining tỷ lệ `3:1`) tại `src/loss.py` và bộ tiện ích `IoU`, `NMS` tại `src/utils.py`.
 - **Added**: Thêm `train.py` (hỗ trợ `--demo`) và `detect.py` cho suy luận.
