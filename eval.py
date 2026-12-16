@@ -1,5 +1,7 @@
 import argparse
-from typing import Dict, List, Tuple
+import csv
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 import torch
 from torch.utils.data import DataLoader
 
@@ -87,6 +89,52 @@ def evaluate_map(
     return mean_ap, aps
 
 
+def save_eval_artifacts(
+    mean_ap: float,
+    aps: Dict[int, float],
+    class_names: List[str],
+    out_dir: Path,
+    iou_threshold: float = 0.5,
+) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "eval_results.csv"
+
+    rows: List[Tuple[str, float]] = []
+    for c, ap in aps.items():
+        name = class_names[c - 1] if 0 < c <= len(class_names) else f"class_{c}"
+        rows.append((name, ap * 100.0))
+
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["class_name", f"ap_at_{iou_threshold:.2f}_pct"])
+        for name, val in rows:
+            writer.writerow([name, f"{val:.2f}"])
+        writer.writerow([f"mAP@{iou_threshold:.2f}", f"{mean_ap * 100:.2f}"])
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+
+    names = [r[0] for r in rows]
+    vals = [r[1] for r in rows]
+    fig, ax = plt.subplots(figsize=(8.5, 4.4))
+    bars = ax.bar(names, vals, color="#2563eb", alpha=0.88, width=0.55)
+    ax.axhline(mean_ap * 100.0, color="#16a34a", linestyle="--", linewidth=1.8, label=f"mAP@{iou_threshold:.2f} = {mean_ap * 100:.2f}%")
+    for bar, val in zip(bars, vals):
+        ax.text(bar.get_x() + bar.get_width() / 2.0, val + 1.0, f"{val:.1f}%", ha="center", va="bottom", fontsize=9)
+    ax.set_ylim(0, min(100.0, max(vals + [mean_ap * 100.0, 20.0]) + 12.0))
+    ax.set_ylabel("AP (%)")
+    ax.set_title(f"Per-Class AP@{iou_threshold:.2f} & Overall mAP")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.legend()
+    plt.tight_layout()
+    plt.savefig(out_dir / "per_class_ap.png", dpi=160)
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate mAP@0.5 for SK-SSD300")
     parser.add_argument("--data-dir", type=str, required=True, help="Thư mục tập val/test")
@@ -97,6 +145,7 @@ def main() -> None:
     parser.add_argument("--n-classes", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--iou", type=float, default=0.5)
+    parser.add_argument("--out-dir", type=str, default=None, help="Thư mục lưu eval_results.csv và per_class_ap.png")
     args = parser.parse_args()
 
     class_names = [c.strip() for c in args.classes.split(",") if c.strip()]
@@ -111,13 +160,23 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = build_ssd300(n_classes=n_classes, backbone=args.backbone, pretrained=False).to(device)
-    model.load_state_dict(torch.load(args.weights, map_location=device))
+    ckpt = torch.load(args.weights, map_location=device)
+    model.load_state_dict(ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt)
 
     mean_ap, aps = evaluate_map(model, loader, n_classes=n_classes, device=device, iou_threshold=args.iou)
     print(f"[EVAL] mAP@{args.iou:.2f} = {mean_ap * 100:.2f}%")
     for c, ap in aps.items():
         name = class_names[c - 1] if 0 < c <= len(class_names) else f"class_{c}"
         print(f"  - {name}: AP = {ap * 100:.2f}%")
+
+    out_dir: Optional[Path] = Path(args.out_dir) if args.out_dir else None
+    if out_dir is None:
+        w_path = Path(args.weights).resolve()
+        if w_path.parent.name == "checkpoints" and w_path.parent.parent.parent.name == "runs":
+            out_dir = w_path.parent.parent / "reports"
+    if out_dir is not None:
+        save_eval_artifacts(mean_ap, aps, class_names, out_dir, iou_threshold=args.iou)
+        print(f"[SAVED] Đã lưu bảng eval và biểu đồ cột tại {out_dir}")
 
 
 if __name__ == "__main__":

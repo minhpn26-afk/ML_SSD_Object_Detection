@@ -7,13 +7,16 @@ __pycache__/
 venv/
 env/
 
-# Model weights & training artifacts
+# Model weights, runs & reports (chỉ đẩy code lên Git)
 *.pth
 *.pt
 *.onnx
 *.h5
 runs/
 checkpoints/
+checkpoints_*/
+reports/
+reports_*/
 logs/
 
 # Datasets

@@ -1,12 +1,30 @@
 import argparse
 import csv
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 import torch
+import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from src import SSDLoss, VOCDetectionDataset, YOLODetectionDataset, build_ssd300, ssd_collate_fn
-from eval import evaluate_map
+from src import SSDLoss, VOCDetectionDataset, YOLODetectionDataset, __version__, build_ssd300, ssd_collate_fn
+from eval import evaluate_map, save_eval_artifacts
+from detect import run_detection_batch
+
+
+def create_experiment_dir(base_dir: Path = Path("runs")) -> Path:
+    base_dir.mkdir(parents=True, exist_ok=True)
+    existing = [p.name for p in base_dir.iterdir() if p.is_dir() and p.name.startswith("exp")]
+    max_idx = 0
+    for name in existing:
+        prefix = name.split("_", 1)[0].replace("exp", "")
+        if prefix.isdigit():
+            max_idx = max(max_idx, int(prefix))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    exp_dir = base_dir / f"exp{max_idx + 1:03d}_v{__version__}_{stamp}"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    return exp_dir
 
 
 def save_training_curves(history: List[Dict[str, Optional[float]]], out_path: Path) -> None:
@@ -50,15 +68,55 @@ def write_history_csv(history: List[Dict[str, Optional[float]]], csv_path: Path)
             writer.writerow([int(row["epoch"]), f"{row['train_loss']:.4f}", f"{row['lr']:.6f}", val_str])
 
 
+def write_run_summary(
+    summary_path: Path,
+    args: argparse.Namespace,
+    device: torch.device,
+    train_count: int,
+    val_count: int,
+    class_names: List[str],
+    best_epoch: int,
+    best_map: Optional[float],
+    aps: Optional[Dict[int, float]],
+    elapsed_sec: float,
+) -> None:
+    gpu_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
+    lines = [
+        f"ML_SSD_Object_Detection - Run Summary (v{__version__})",
+        f"Timestamp      : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"Device         : {device} ({gpu_name})",
+        f"Backbone       : {args.backbone} | Pretrained: {not args.no_pretrained} | AMP: {device.type == 'cuda' and not args.no_amp}",
+        f"Dataset        : format={args.format} | train={train_count} | val={val_count}",
+        f"Classes ({len(class_names)}) : {', '.join(class_names) if class_names else args.n_classes}",
+        f"Hyperparams    : epochs={args.epochs} | batch_size={args.batch_size} | lr={args.lr} | freeze_bn={args.freeze_bn}",
+        f"Resume From    : {args.resume or 'None'}",
+        f"Elapsed Time   : {elapsed_sec / 60:.2f} min ({elapsed_sec:.1f} s)",
+    ]
+    if best_map is not None:
+        lines.append(f"Best Val mAP@0.5: {best_map * 100:.2f}% (Epoch {best_epoch})")
+    if aps:
+        lines.append("Per-Class AP@0.5 (best.pth):")
+        for c, ap in aps.items():
+            name = class_names[c - 1] if 0 < c <= len(class_names) else f"class_{c}"
+            lines.append(f"  - {name}: {ap * 100:.2f}%")
+    summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def train_one_epoch(
-    model: torch.nn.Module,
+    model: nn.Module,
     criterion: SSDLoss,
     optimizer: torch.optim.Optimizer,
     dataloader: Iterable[Tuple[torch.Tensor, List[torch.Tensor], List[torch.Tensor]]],
     device: torch.device,
     scaler: Optional[torch.amp.GradScaler] = None,
+    freeze_bn: bool = False,
 ) -> float:
     model.train()
+    if freeze_bn:
+        for mod in model.modules():
+            if isinstance(mod, nn.BatchNorm2d):
+                mod.eval()
+
     total_loss = 0.0
     steps = 0
     use_amp = scaler is not None and device.type == "cuda"
@@ -104,10 +162,11 @@ def run_demo(n_classes: int = 20, backbone: str = "sk_resnet50") -> None:
     ]
 
     loss_val = train_one_epoch(model, criterion, optimizer, [(dummy_images, dummy_boxes, dummy_labels)], device)
-    print(f"[TRAIN] ({backbone}) 1 step loss = {loss_val:.4f}")
+    print(f"[TRAIN] (v{__version__} | {backbone}) 1 step loss = {loss_val:.4f}")
 
 
 def train_real(args: argparse.Namespace) -> None:
+    start_ts = time.time()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     class_names = [c.strip() for c in args.classes.split(",") if c.strip()]
 
@@ -147,6 +206,7 @@ def train_real(args: argparse.Namespace) -> None:
     scaler = torch.amp.GradScaler("cuda") if (device.type == "cuda" and not args.no_amp) else None
 
     start_epoch = 1
+    best_epoch = 0
     best_score = -1.0 if val_loader is not None else float("inf")
     history: List[Dict[str, Optional[float]]] = []
 
@@ -169,18 +229,28 @@ def train_real(args: argparse.Namespace) -> None:
             model.load_state_dict(ckpt)
             print(f"[RESUME] Nạp trọng số mô hình từ {args.resume} (fine-tune với lr={args.lr})")
 
-    save_dir = Path(args.save_dir)
+    if args.save_dir or args.report_dir:
+        save_dir = Path(args.save_dir or "checkpoints")
+        report_dir = Path(args.report_dir or "reports")
+        detect_dir = report_dir.parent / "detections"
+    else:
+        exp_dir = create_experiment_dir(Path(args.runs_dir))
+        save_dir = exp_dir / "checkpoints"
+        report_dir = exp_dir / "reports"
+        detect_dir = exp_dir / "detections"
+
     save_dir.mkdir(parents=True, exist_ok=True)
-    report_dir = Path(args.report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"[INFO] Device: {device} | Backbone: {args.backbone} | Pretrained: {not args.no_pretrained} "
-        f"| AMP: {scaler is not None} | Samples: {len(train_ds)} | Classes: {n_classes}"
+        f"[INFO] v{__version__} | Device: {device} | Backbone: {args.backbone} | AMP: {scaler is not None} "
+        f"| Samples: {len(train_ds)} | Classes: {n_classes} | Output: {save_dir.parent}"
     )
 
     for epoch in range(start_epoch, args.epochs + 1):
-        loss_val = train_one_epoch(model, criterion, optimizer, loader, device, scaler=scaler)
+        loss_val = train_one_epoch(
+            model, criterion, optimizer, loader, device, scaler=scaler, freeze_bn=args.freeze_bn
+        )
         scheduler.step()
         current_lr = float(scheduler.get_last_lr()[0])
         msg = f"[EPOCH {epoch:03d}/{args.epochs:03d}] loss = {loss_val:.4f} | lr = {current_lr:.6f}"
@@ -194,9 +264,11 @@ def train_real(args: argparse.Namespace) -> None:
             msg += f" | val mAP@0.5 = {mean_ap * 100:.2f}%"
             if mean_ap > best_score:
                 best_score = mean_ap
+                best_epoch = epoch
                 torch.save(model.state_dict(), save_dir / "best.pth")
         elif val_loader is None and loss_val < best_score:
             best_score = loss_val
+            best_epoch = epoch
             torch.save(model.state_dict(), save_dir / "best.pth")
 
         history.append({"epoch": float(epoch), "train_loss": float(loss_val), "lr": current_lr, "val_map_05": val_map_val})
@@ -220,7 +292,36 @@ def train_real(args: argparse.Namespace) -> None:
 
         print(msg)
 
-    print(f"[DONE] Đã lưu weights tốt nhất tại {save_dir / 'best.pth'} và báo cáo tại {report_dir}/")
+    final_aps: Optional[Dict[int, float]] = None
+    final_map: Optional[float] = None
+    best_weights = save_dir / "best.pth"
+    if val_loader is not None and best_weights.exists():
+        model.load_state_dict(torch.load(best_weights, map_location=device))
+        final_map, final_aps = evaluate_map(model, val_loader, n_classes=n_classes, device=device)
+        save_eval_artifacts(final_map, final_aps, class_names, report_dir, iou_threshold=0.5)
+        print(f"[FINAL EVAL] best.pth mAP@0.5 = {final_map * 100:.2f}% -> đã lưu tại {report_dir / 'eval_results.csv'}")
+
+        if args.detect_samples > 0 and args.val_dir:
+            val_img_dir = Path(args.val_dir) / ("JPEGImages" if args.format == "voc" else "images")
+            if val_img_dir.exists():
+                run_detection_batch(
+                    model, val_img_dir, detect_dir, class_names, device, conf_threshold=0.30, limit=args.detect_samples
+                )
+
+    elapsed = time.time() - start_ts
+    write_run_summary(
+        report_dir / "run_summary.txt",
+        args=args,
+        device=device,
+        train_count=len(train_ds),
+        val_count=len(val_ds) if val_ds is not None else 0,
+        class_names=class_names,
+        best_epoch=best_epoch,
+        best_map=final_map if final_map is not None else (best_score if val_loader is not None else None),
+        aps=final_aps,
+        elapsed_sec=elapsed,
+    )
+    print(f"[DONE] Hoàn tất! Toàn bộ weights, báo cáo và ảnh demo nằm trong: {save_dir.parent}")
 
 
 if __name__ == "__main__":
@@ -232,6 +333,7 @@ if __name__ == "__main__":
     parser.add_argument("--backbone", type=str, choices=["sk_resnet50", "sk_vgg16"], default="sk_resnet50")
     parser.add_argument("--no-pretrained", action="store_true", help="Tắt trọng số pretrained ImageNet")
     parser.add_argument("--no-amp", action="store_true", help="Tắt Mixed Precision (FP16)")
+    parser.add_argument("--freeze-bn", action="store_true", help="Giữ cố định BatchNorm khi fine-tune (--resume)")
     parser.add_argument("--resume", type=str, default=None, help="Đường dẫn .pth để nạp lại và train tiếp")
     parser.add_argument("--reset-lr", action="store_true", help="Đặt lại epoch/lr mới khi nạp resume_state.pth")
     parser.add_argument("--classes", type=str, default="", help="Danh sách tên lớp cách nhau bởi dấu phẩy")
@@ -241,8 +343,10 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--eval-every", type=int, default=5)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--save-dir", type=str, default="checkpoints")
-    parser.add_argument("--report-dir", type=str, default="reports")
+    parser.add_argument("--runs-dir", type=str, default="runs", help="Thư mục gốc tự động tạo expNNN_vX.Y.Z_...")
+    parser.add_argument("--save-dir", type=str, default=None, help="Tùy chọn ghi đè thư mục checkpoints")
+    parser.add_argument("--report-dir", type=str, default=None, help="Tùy chọn ghi đè thư mục reports")
+    parser.add_argument("--detect-samples", type=int, default=6, help="Số ảnh val tự chạy detect cuối train (0 để tắt)")
     args = parser.parse_args()
 
     if args.demo or not args.data_dir:

@@ -8,14 +8,19 @@ Dự án xây dựng mô hình AI nhận diện vật thể kết hợp kiến t
 ML_SSD_Object_Detection/
 ├── README.md                # Tài liệu hướng dẫn & nhật ký thay đổi (Changelog)
 ├── requirements.txt         # Danh sách thư viện cần thiết
-├── .gitignore               # Loại trừ weights, dataset, cache khi push Git
+├── .gitignore               # Loại trừ weights, dataset, cache; giữ lại reports & ảnh demo
 ├── prepare_sample_data.py   # Tự động tải & chia bộ dữ liệu mẫu COCO128 (~7MB)
 ├── prepare_voc_animals.py   # Tải Pascal VOC 2007 (+ tùy chọn 2012) & lọc 6 loài động vật
-├── train.py                 # Script huấn luyện (AMP FP16, resume, xuất CSV & biểu đồ báo cáo)
-├── eval.py                  # Script đánh giá độ chính xác mAP@0.5 trên tập val/test
-├── detect.py                # Script suy luận & vẽ bounding box lên ảnh
+├── train.py                 # Huấn luyện (tự tách thư mục runs/expNNN_..., eval cuối kỳ, báo cáo)
+├── eval.py                  # Đánh giá mAP@0.5 từng lớp & xuất biểu đồ cột
+├── detect.py                # Suy luận trên 1 ảnh hoặc cả thư mục, tự lưu vào detections/
+├── runs/                    # Tự động sinh theo từng lượt chạy: exp001_v0.7.0_YYYYMMDD_HHMM/
+│   └── exp001_v0.7.0_.../
+│       ├── checkpoints/     # best.pth, last.pth, resume_state.pth (không đẩy lên GitHub)
+│       ├── reports/         # history.csv, training_curves.png, eval_results.csv, per_class_ap.png, run_summary.txt
+│       └── detections/      # Ảnh minh họa kết quả nhận diện (*_det.jpg)
 └── src/
-    ├── __init__.py
+    ├── __init__.py          # Khai báo __version__ và exports
     ├── dataset.py           # Dataset loader chuẩn Pascal VOC & YOLO + Augmentation
     ├── sk_conv.py           # Khối Selective Kernel (Split -> Fuse -> Select)
     ├── ssd300.py            # SKResNet50SSD300 (Pretrained) & SKVGG16SSD300
@@ -36,31 +41,32 @@ Chuẩn bị dữ liệu 6 loài động vật (thêm `--include-voc2012` nếu 
 python prepare_voc_animals.py --include-voc2012
 ```
 
-Huấn luyện với dữ liệu thật (tự động tải trọng số Pretrained ImageNet cho `sk_resnet50`, dùng AMP FP16 trên GPU, chấm `val mAP@0.5` mỗi 5 epochs và tự xuất `reports/history.csv` + `reports/training_curves.png`):
+Huấn luyện (tự động tạo thư mục riêng trong `runs/`, chấm `eval` cuối kỳ cho `best.pth` và xuất sẵn 6 ảnh mẫu vào `detections/`):
 
 ```bash
-python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --epochs 60 --batch-size 16
+python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --epochs 40 --batch-size 16
 ```
 
-Huấn luyện tiếp từ checkpoint có sẵn (khi đổi máy hoặc fine-tune thêm):
+Huấn luyện tiếp từ checkpoint có sẵn (kèm `--freeze-bn` nếu muốn giữ ổn định BatchNorm khi fine-tune):
 
 ```bash
-python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --resume checkpoints/best.pth --epochs 40 --lr 1e-4 --batch-size 16
+python train.py --data-dir ./data/train --val-dir ./data/val --format voc --classes bird,cat,cow,dog,horse,sheep --resume checkpoints_v060/best.pth --epochs 30 --lr 5e-5 --batch-size 16 --freeze-bn
 ```
 
-Đánh giá chỉ số **mAP@0.5** trên tập validation/test:
+Chạy nhận diện trên 1 ảnh hoặc cả thư mục (tự động lưu vào `detections/` nằm ngay cạnh `checkpoints/` và `reports/`):
 
 ```bash
-python eval.py --data-dir ./data/val --weights checkpoints/best.pth --format voc --classes bird,cat,cow,dog,horse,sheep
-```
-
-Chạy nhận diện và xuất ảnh có vẽ bounding box:
-
-```bash
-python detect.py --image test.jpg --weights checkpoints/best.pth --classes bird,cat,cow,dog,horse,sheep --conf 0.30 --output result.jpg
+python detect.py --image path/to/images_or_file --weights runs/exp001_v0.7.0_.../checkpoints/best.pth --classes bird,cat,cow,dog,horse,sheep --conf 0.30
 ```
 
 ## Nhật ký thay đổi (Changelog)
+
+### `[v0.7.0]` - 2026-12-16
+- **Added**: Tự động quản lý thực nghiệm theo từng lượt chạy trong `runs/expNNN_v0.7.0_YYYYMMDD_HHMM/` (chứa đủ `checkpoints/`, `reports/`, `detections/`), không còn phải đổi tay `--save-dir` / `--report-dir` và không ghi đè kết quả cũ.
+- **Added**: `train.py` tự động chạy `eval` cuối kỳ trên `best.pth`, xuất `eval_results.csv`, biểu đồ cột `per_class_ap.png`, hồ sơ `run_summary.txt`, và tự chạy `detect` mẫu (`--detect-samples 6`) vào `detections/`.
+- **Added**: Thêm tùy chọn `--freeze-bn` trong `train.py` để giữ cố định thống kê `BatchNorm` khi fine-tune bằng `--resume`.
+- **Updated**: `detect.py` hỗ trợ đầu vào là **1 ảnh hoặc cả thư mục** (`--limit`), tự động lưu ảnh kết quả `<ten_anh>_det.jpg` vào thư mục `detections/` cùng cấp với `checkpoints/` và `reports/`.
+- **Updated**: Cập nhật `.gitignore` bỏ qua file `.pth` nặng trong `runs/**/checkpoints/` nhưng giữ lại `reports/` và `detections/` để đồng bộ minh chứng báo cáo lên GitHub.
 
 ### `[v0.6.0]` - 2026-12-16
 - **Added**: Hỗ trợ `--resume` (nạp cả `best.pth` thuần lẫn `resume_state.pth` đầy đủ `optimizer/scheduler/epoch`) và `--reset-lr` trong `train.py` để tiếp tục huấn luyện trên bất kỳ máy nào.
